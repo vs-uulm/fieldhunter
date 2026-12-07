@@ -167,24 +167,31 @@ def run_fieldhunter_inference(
 
     inference_start = time()
 
+    # MSG-Type (FH, Section 3.2.1)
     print("Inferring", ft_mod.MSGtype.type_label)
     msgtype_fields = ft_mod.MSGtype(flows)
 
+    # MSG-Len (FH, Section 3.2.2)
     print("Inferring", ft_mod.MSGlen.type_label)
     msglen_fields = ft_mod.MSGlen(flows)
 
+    # Host-ID (FH, Section 3.2.3)
     print("Inferring", ft_mod.HostID.type_label)
     hostid_fields = ft_mod.HostID(messages)
 
+    # Session-ID (FH, Section 3.2.4)
     print("Inferring", ft_mod.SessionID.type_label)
     sessionid_fields = ft_mod.SessionID(messages)
 
+    # Trans-ID (FH, Section 3.2.5)
     print("Inferring", ft_mod.TransID.type_label)
     transid_fields = ft_mod.TransID(flows)
 
+    # Accumulators (FH, Section 3.2.6)
     print("Inferring", ft_mod.Accumulator.type_label)
     accumulator_fields = ft_mod.Accumulator(flows)
 
+    # Sort in order of PRECEDENCE!
     sorted_inferred_types = sorted(
         (msglen_fields, msgtype_fields, hostid_fields, sessionid_fields, transid_fields, accumulator_fields),
         key=lambda field_type: ft_mod.PRECEDENCE[field_type.type_label],

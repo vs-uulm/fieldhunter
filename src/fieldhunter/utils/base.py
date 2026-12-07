@@ -499,8 +499,11 @@ def qr_association_correlation(
             if not q_iter.lookahead or not r_iter.lookahead:
                 # there are no more n-grams for either query or response for this pair of Q/R messages
                 continue
+            # Fetch the next iteration for both messages in parallel.
+            # A StopIteration should never occur here, since we check lookahead before advancing.
             q_ngrams.append(next(q_iter))
             r_ngrams.append(next(r_iter))
+            # NgramIterator remembers the offset of its current iteration; this must match in both messages.
             if q_iter.offset != r_iter.offset:
                 raise RuntimeError(
                     "The offsets in qr_association_correlation calculation do not match: "

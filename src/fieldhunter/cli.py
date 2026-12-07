@@ -40,6 +40,7 @@ def build_fieldhunter_parser(description: str) -> argparse.ArgumentParser:
         help_text="Optional output directory for reports (default: reports/<trace>).",
     )
     parser.add_argument("-d", "--debug", action="store_true", help="Enable verbose debug output.")
+    # Layer selection options are intentionally omitted: FH requires TCP/UDP over IP (FH, Section 6.6).
     return parser
 
 

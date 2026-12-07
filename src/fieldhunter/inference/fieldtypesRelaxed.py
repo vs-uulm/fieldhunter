@@ -1,6 +1,8 @@
 """
 Infer message field types according to the FieldHunter paper Section 3.2
 with relaxed thresholds and assumptions.
+
+TODO introduce doctests to check critical functions in fieldhunter.inference.fieldtypesRelaxed
 """
 from __future__ import annotations
 
@@ -67,6 +69,8 @@ class MSGlen(fieldtypes.MSGlen):
                   (probably due to DNS' subdomain numbered separator scheme).
 
             Thus, we require that X[0] is the same constant value throughout the checked solutions.
+            (We use the majority criterion via ``MSGlen.len_hypo_thresh`` to account for random error,
+            as FH does.)
 
             :param solution_acceptable: Dict of which solution is acceptable for which combination of messages.
             :param x_array: Array of linear solution vectors ``(a, b)``.
@@ -161,10 +165,14 @@ class HostID(CategoricalCorrelatedField, fieldtypes.HostID):
 
     See :class:`fieldhunter.inference.fieldtypes.HostID`.
 
-    Rationale: Investigating low ``categorical_correlation`` for individual bytes within an address field
-    (see NTP offset 12 REF ID and DHCP offsets 12, 17, 20) shows that while a 4-byte IP field correlates
-    strongly with the sender IP when null values are omitted, single 1-byte n-grams do not. Therefore this
-    class inherits iterative n-gram analysis from ``CategoricalCorrelatedField``.
+    Rationale: We investigated the low ``categorical_correlation`` for all but one byte within an
+    address field (see NTP offset 12 REF ID, often DST IP address, and DHCP offsets 12, 17, and 20 IPs).
+    While the whole 4-byte field (e.g. ``dhcp.ip.server`` at ``[20:24]``) correlates strongly with the
+    sender IP (and is perfect when null values are omitted), single 1-byte n-grams lose the correlation.
+    Thus, this is not an implementation error, but raises doubts about the completeness of FH's Host-ID
+    description: it likely omits an entropy filter, direction separation, or—most plausibly—an iterative
+    n-gram size search (as used for MSG-Len). We therefore implement iterative n-gram analysis in this
+    class's relaxed superclass :class:`CategoricalCorrelatedField`.
     """
 
 
@@ -192,6 +200,9 @@ class SessionID(CategoricalCorrelatedField, fieldtypes.SessionID):
     ... ]
     >>> SessionID.correlate(messages)
     [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.4181656600790516, 0.4181656600790516, 0.4181656600790516, 0.5, 0.5]
+
+    A problem similar to Host-ID's leads to the same bad quality, thus we apply the same enhancement
+    via the relaxed superclass :class:`CategoricalCorrelatedField`.
     """
 
     @classmethod
@@ -238,6 +249,14 @@ class TransID(fieldtypes.TransID):
     (e.g., "Transaction ID" in DHCP would be a FP, since despite its name it is actually a Session-ID.)
     """
 
+    # In _vertical_and_horizontal_random_ngrams(self):
+    # for _c2s_combined_offsets
+    # (TODO alternatively, deviating from FH, use the offset for each query specifically?)
+    # and _s2c_combined_offsets
+    # (TODO alternatively, deviating from FH, use the entry for each response specifically?)
+    # This would allow offsets for different message types, but would require comparing values using
+    # _constant_qr_values with the specific offsets per Q/R pair. ==> Future Work
+
     @classmethod
     def _horizontal_random_ngrams(
         cls,
@@ -265,6 +284,8 @@ class TransID(fieldtypes.TransID):
         return {}
 
 
+# Host-ID will always return a subset of Session-ID fields, so Host-ID should get precedence.
+# MSG-Len would be overwritten by MSG-Type (see SMB: nbss.length), so first use MSG-Len.
 PRECEDENCE: Dict[str, int] = {
     MSGlen.type_label: 0,
     MSGtype.type_label: 1,

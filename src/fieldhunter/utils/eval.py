@@ -97,7 +97,8 @@ class FieldTypeReport:
         :param fieldtype: Field type object to generate a report for.
         :param comparator: NEMERE ``MessageComparator`` to look up true fields overlapping our inference.
         :param segmented_messages: Optional dict of segmented messages to check whether another field type got
-            precedence for single inference instances.
+            precedence for single inference instances. See :data:`fieldhunter.inference.fieldtypes.PRECEDENCE`
+            and :func:`fieldhunter.inference.common.segmented_messages_and_symbols`.
         """
         self._fieldtype = fieldtype
         self._comparator = comparator

@@ -88,8 +88,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("\nNumber of matching queries and responses:", len(mqr), "in", len(flows.flows), "flows")
     print("Found in", len(messages), f"messages. Coverage: {coverage_pct:.1f}%")
     flow_header = ["trace", "matching", "conversations", "flows", "messages", "coverage"]
-    # Amount/percentage of messages in the trace from "singular flows" (single message without
-    # matching request or reply) is calculated by (100% - coverage).
+    # Amount/percentage of messages in the trace that are of "singular flows", i.e., a single message without either
+    # a matching request or reply, is calculated by (100% - coverage).
     csv_append(
         output_dir,
         "flows",
@@ -103,8 +103,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             coverage_pct,
         ]],
     )
+    # TODO
+    #   discern types: broadcasts, c2s/s2c without matching flow
 
-    # Entropy filter threshold rationale: entropy statistics for ground truth fields
+    # Entropy filter threshold rationale: entropy statistics for ground truth fields.
+    # Since the entropy_thresh used in MSGtype/MSGlen (NonConstantNonRandomEntropyFieldType) is not given in FH,
+    # we use our traces to back our chosen value.
     gt = GroundTruth(comparator)
     gt_type_and_length_entropies = gt.type_and_len_entropies()
     entropy_header = ["trace", "field name", "type label", "sample count", "entropy"]
@@ -118,6 +122,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not numpy.isnan(row[-1])
         ),
     )
+
+    # Relevant for MSG-Len
+    # TODO length of messages, something like:
+    #         keyfunc = lambda m: len(m.data)
+    #         msg_by_len = {k: list(v) for k, v in groupby(sorted(direction, key=keyfunc), keyfunc)}
 
     # Entropy plots: relevant for MSG-Type and Trans-ID
     c2s, s2c = flows.split_directions()
@@ -165,6 +174,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ng_sc = numpy.array(list(zip(*field_to_value)))
             joint_ent = float(drv.entropy_joint(ng_sc))
             print(float(drv.information_mutual(ng_sc[0], ng_sc[1]) / joint_ent) if joint_ent != 0 else numpy.nan)
+            # 0.5073953157493724
+            # For dhcp_SMIA2011101X_deduped-1000.pcap this is just about .5 which is quite surprising.
 
             ignore_list = {"0.0.0.0", "255.255.255.255"}
             filtered_field_to_value = [
@@ -183,6 +194,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     if joint_ent_filtered != 0
                     else numpy.nan
                 )
+                # 0.566225418688138
+                # Ignoring some trivial cases raises the correlation only marginally.
 
     filechecker.write_report_metadata()
     ParsedMessage.closetshark()

@@ -1,5 +1,7 @@
 """
 Infer message field types according to the FieldHunter paper Section 3.2.
+
+TODO introduce doctests to check critical functions in fieldhunter.inference.fieldtypes
 """
 from __future__ import annotations
 
