@@ -448,6 +448,7 @@ def mutual_information_normalized(
 def qr_association_correlation(
     mqr: Dict[L4NetworkMessage, L4NetworkMessage],
     n: int = 1,
+    offsets: Optional[Iterable[int]] = None,
 ) -> Dict[int, float]:
     """
     Take the matched query-response pairs (mqr)
@@ -475,46 +476,40 @@ def qr_association_correlation(
     7    0
     8    0
     -  -----
+    >>> qr_association_correlation(matched_qr, offsets=[3, 7])
+    {3: 0.5, 7: 0.0}
 
     For the first 3 bytes the normalized mutual information is undefined: see :func:`mutual_information_normalized`.
 
     :param mqr: Matched query-response pairs.
     :param n: The length of the n-grams to use (in bytes).
+    :param offsets: Optional iterable of byte offsets to evaluate. If ``None``, all offsets
+        present in at least one query-response pair are evaluated.
     :returns: Mapping of offset -> causality value.
     """
-    # TODO optimize efficiency by supporting an input filter, i.e.,
-    # calculate mutual information only for given n-gram offsets.
     mut_inf: Dict[int, float] = {}
-    q_iterators: List[NgramIterator] = []
-    r_iterators: List[NgramIterator] = []
-    for query, resp in mqr.items():
-        q_iterators.append(NgramIterator(query, n))
-        r_iterators.append(NgramIterator(resp, n))
-    while not all(q_iter.exhausted for q_iter in q_iterators) or all(r_iter.exhausted for r_iter in r_iterators):
+    if not mqr:
+        return mut_inf
+    pairs = [(query.data, resp.data) for query, resp in mqr.items()]
+    if offsets is None:
+        max_common_len = max(min(len(q_data), len(r_data)) for q_data, r_data in pairs)
+        candidate_offsets: Iterable[int] = range(max(0, max_common_len - n + 1))
+    else:
+        candidate_offsets = sorted({offset for offset in offsets if offset >= 0})
+
+    for offset in candidate_offsets:
+        end = offset + n
         q_ngrams: List[bytes] = []
         r_ngrams: List[bytes] = []
-        current_offset: Optional[int] = None
-        # get two lists of n-grams with the same offset, one for queries, one for responses
-        for q_iter, r_iter in zip(q_iterators, r_iterators):
-            if not q_iter.lookahead or not r_iter.lookahead:
-                # there are no more n-grams for either query or response for this pair of Q/R messages
-                continue
-            # Fetch the next iteration for both messages in parallel.
-            # A StopIteration should never occur here, since we check lookahead before advancing.
-            q_ngrams.append(next(q_iter))
-            r_ngrams.append(next(r_iter))
-            # NgramIterator remembers the offset of its current iteration; this must match in both messages.
-            if q_iter.offset != r_iter.offset:
-                raise RuntimeError(
-                    "The offsets in qr_association_correlation calculation do not match: "
-                    f"{q_iter.offset} {r_iter.offset}\n{q_ngrams}\n{r_ngrams}"
-                )
-            current_offset = q_iter.offset
-        if len(q_ngrams) == 0 or len(r_ngrams) == 0 or current_offset is None:
-            break
+        for q_data, r_data in pairs:
+            if len(q_data) >= end and len(r_data) >= end:
+                q_ngrams.append(q_data[offset:end])
+                r_ngrams.append(r_data[offset:end])
+        if not q_ngrams:
+            continue
         q_ints = ints_from_ngrams(q_ngrams)
         r_ints = ints_from_ngrams(r_ngrams)
-        mut_inf[current_offset] = mutual_information_normalized(q_ints, r_ints)
+        mut_inf[offset] = mutual_information_normalized(q_ints, r_ints)
     return mut_inf
 
 

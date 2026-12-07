@@ -108,6 +108,50 @@ class TestFieldTypeInference:
         assert res_lit.inference_duration >= 0.0
         assert res_rel.inference_duration >= 0.0
 
+    def test_msglen_little_endian_subclass_detects_length_field(self):
+        class LittleEndianMSGlen(fieldtypesRelaxed.MSGlen):
+            class Direction(fieldtypesRelaxed.MSGlen.Direction):
+                endianness = "little"
+
+        # 2-byte little-endian payload length at offset 0 (total len = val + 2)
+        msgs = []
+        t = 1.0
+        for payload_len in (4, 8, 12, 16, 20, 24):
+            for rep in range(2):
+                body = bytes([0xAA] * payload_len)
+                q_data = struct.pack("<H", payload_len) + body
+                r_data = struct.pack("<H", payload_len) + body
+                msgs.append(_make_l4(q_data, t, "10.0.0.1", "10.0.0.2", 2100 + rep, 445, "TCP"))
+                msgs.append(_make_l4(r_data, t + 0.1, "10.0.0.2", "10.0.0.1", 445, 2100 + rep, "TCP"))
+                t += 1.0
+        flows = Flows(msgs)
+        ml_le = LittleEndianMSGlen(flows)
+        assert any(cand.get(0) == 2 for cand in ml_le.accepted_candidates_per_dir)
+
+    def test_accumulator_little_endian_subclass_detects_counter(self):
+        class LittleEndianAccumulator(fieldtypes.Accumulator):
+            endianness = "little"
+
+        # Two conversations, each with 2 c2s messages whose 2-byte little-endian counter
+        # at offset 0 crosses a byte boundary (0x00ff -> 0x0109, delta = +10 in LE, negative in BE).
+        # Trailing byte decreases so 3- and 4-byte n-grams at offset 0 have negative deltas.
+        msgs = [
+            _make_l4(struct.pack("<H", 0x00FF) + b"\x10\x00", 1.0, "10.0.0.1", "10.0.0.2", 5000, 123),
+            _make_l4(b"\x00\x00\x00\x00", 1.1, "10.0.0.2", "10.0.0.1", 123, 5000),
+            _make_l4(struct.pack("<H", 0x0109) + b"\x05\x00", 1.2, "10.0.0.1", "10.0.0.2", 5000, 123),
+            _make_l4(struct.pack("<H", 0x01FF) + b"\x10\x00", 2.0, "10.0.0.1", "10.0.0.2", 5001, 123),
+            _make_l4(b"\x00\x00\x00\x00", 2.1, "10.0.0.2", "10.0.0.1", 123, 5001),
+            _make_l4(struct.pack("<H", 0x0209) + b"\x05\x00", 2.2, "10.0.0.1", "10.0.0.2", 5001, 123),
+        ]
+        flows = Flows(msgs)
+        acc_le = LittleEndianAccumulator(flows)
+        assert acc_le._c2s_deltas[2][0] == [10, 10]
+        assert any(seg.offset == 0 and seg.length == 2 for segs in acc_le.segments for seg in segs)
+
+        acc_be = fieldtypes.Accumulator(flows)
+        assert all(d < 0 for d in acc_be._c2s_deltas[2][0])
+        assert all(seg.offset != 0 for segs in acc_be.segments for seg in segs)
+
     def test_segmented_messages_and_symbols_empty_inferences(self):
         msgs = [_make_l4(b"hello world", 1.0, "10.0.0.1", "10.0.0.2", 1000, 80)]
         empty_ft = fieldtypes.FieldType()

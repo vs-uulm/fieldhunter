@@ -1,7 +1,5 @@
 """
 Infer message field types according to the FieldHunter paper Section 3.2.
-
-TODO introduce doctests to check critical functions in fieldhunter.inference.fieldtypes
 """
 from __future__ import annotations
 
@@ -104,6 +102,14 @@ class NonConstantNonRandomEntropyFieldType(FieldType, ABC):
 
         FH, Section 3.2.1
 
+        >>> from nemere.core.message import L4NetworkMessage
+        >>> from fieldhunter.inference.fieldtypes import MSGtype
+        >>> # byte 0 is constant (entropy 0), byte 1 has 2 values (entropy 0.125 < 0.4),
+        >>> # byte 2 has 16 distinct values (entropy 0.5 >= 0.4)
+        >>> msgs = [L4NetworkMessage(bytes([0x00, i % 2, i])) for i in range(16)]
+        >>> MSGtype.entropy_filtered_offsets(msgs, 1)
+        [1]
+
         :param messages: Messages to generate n-grams from.
         :param n: The ``n`` in n-gram.
         :return: List of offsets that have non-constant and non-random (below ``entropy_thresh``) entropy.
@@ -123,6 +129,24 @@ class MSGtype(NonConstantNonRandomEntropyFieldType):
     cannot be detected as fields denoting a message type.
 
     The properties of this class provide access to intermediate and final results.
+
+    >>> from nemere.core.message import L4NetworkMessage
+    >>> from fieldhunter.utils.base import Flows
+    >>> from fieldhunter.inference.fieldtypes import MSGtype
+    >>> proto = {"l4": {"proto": "UDP"}}
+    >>> msgs = [
+    ...     L4NetworkMessage(b"\\x01\\x00\\x00", date=1.0, source="10.0.0.1", destination="10.0.0.2",
+    ...                      source_port=1000, destination_port=53, protocol_stack=proto),
+    ...     L4NetworkMessage(b"\\x11\\x00\\x00", date=1.1, source="10.0.0.2", destination="10.0.0.1",
+    ...                      source_port=53, destination_port=1000, protocol_stack=proto),
+    ...     L4NetworkMessage(b"\\x02\\x00\\x00", date=2.0, source="10.0.0.1", destination="10.0.0.2",
+    ...                      source_port=1001, destination_port=53, protocol_stack=proto),
+    ...     L4NetworkMessage(b"\\x12\\x00\\x00", date=2.1, source="10.0.0.2", destination="10.0.0.1",
+    ...                      source_port=53, destination_port=1001, protocol_stack=proto),
+    ... ]
+    >>> mt = MSGtype(Flows(msgs))
+    >>> mt.offsets, mt.ranges
+    ([0], [(0, 1)])
     """
 
     type_label = "MSG-Type"
@@ -152,13 +176,14 @@ class MSGtype(NonConstantNonRandomEntropyFieldType):
             self._segments = []
             return
 
-        # Mutual information
-        self._qr_causality = qr_association_correlation(mqr)
-        # filter: only if offset is in c2s_entropy_filtered/s2c_entropy_filtered and causality > causality_thresh
+        # Mutual information (computed only for offsets passing both direction entropy filters)
+        candidate_offsets = sorted(set(self.c2s_entropy_filtered).intersection(self.s2c_entropy_filtered))
+        self._qr_causality = qr_association_correlation(mqr, offsets=candidate_offsets)
+        # filter: only offsets with causality > causality_thresh
         self._filtered_causality = {
-            offset: self.qr_causality[offset]
-            for offset in set(self.c2s_entropy_filtered).intersection(self.s2c_entropy_filtered)
-            if offset in self.qr_causality and self.qr_causality[offset] > type(self).causality_thresh
+            offset: causality
+            for offset, causality in self.qr_causality.items()
+            if causality > type(self).causality_thresh
         }
         # filtered_causality are offsets of MSG-Type candidate n-grams
         logger.info("filtered causality: %s", sorted(self.filtered_causality.items()))
@@ -328,7 +353,6 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
                 if not offsets or len(set(lens_for_msg_mix)) < 2:
                     candidate_at_ngram[n] = []
                     continue
-                # TODO currently only tested for big endian, see ints_from_ngrams
                 # TODO for textual protocols decode the n-gram as (ASCII) number (FH, Sec. 3.2.2, second paragraph)
                 ng_iters = (
                     ints_from_ngrams(iterate_selected(NgramIterator(msg, n), offsets), type(self).endianness)
@@ -374,7 +398,7 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
                             if ngram_pair[0] == ngram_pair[1]:
                                 solution_acceptable[(msg0, msg1)] = False
                                 continue
-                            mat_a = numpy.array([ints_from_ngrams(ngram_pair), [1, 1]]).T
+                            mat_a = numpy.array([ints_from_ngrams(ngram_pair, type(self).endianness), [1, 1]]).T
                             vec_b = numpy.array([len(msg0.data), len(msg1.data)])
                             try:
                                 sol_x = numpy.linalg.solve(mat_a, vec_b)
@@ -427,6 +451,12 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
     def check_precedence(offset: int, n: int, ngrams: Iterable[Tuple[int, int]]) -> bool:
         """
         Check whether the n-gram at ``(offset, n)`` does not overlap any already-accepted n-gram.
+
+        >>> from fieldhunter.inference.fieldtypes import MSGlen
+        >>> MSGlen.check_precedence(4, 2, [(0, 4)])
+        True
+        >>> MSGlen.check_precedence(2, 2, [(0, 4)])
+        False
 
         :param offset: Candidate byte offset.
         :param n: Candidate byte length.
@@ -537,6 +567,10 @@ class CategoricalCorrelatedField(FieldType, ABC):
             * correlation between host ID and IP address(es) > ``correlation_thresh``
             * discard short fields < ``min_len_thresh``
 
+        >>> from fieldhunter.inference.fieldtypes import HostID
+        >>> HostID.cat_corr_pos_len([0.0, 1.0, 1.0, 1.0, 1.0, 0.2, 1.0, 1.0])
+        [(1, 4)]
+
         :param categorical_correlation: Correlation values for each offset of n-grams generated from the messages.
         :return: List of ``(start, length)`` tuples above threshold meeting minimum length.
         """
@@ -572,6 +606,15 @@ class HostID(CategoricalCorrelatedField):
     def _values_to_correlate(cls, messages: Sequence[L4NetworkMessage]) -> List[int]:
         """
         Recover byte representations of the IP addresses from all messages and convert each into an integer.
+
+        >>> from nemere.core.message import L4NetworkMessage
+        >>> from fieldhunter.inference.fieldtypes import HostID
+        >>> msgs = [
+        ...     L4NetworkMessage(b"a", source="10.0.0.1", destination="10.0.0.2"),
+        ...     L4NetworkMessage(b"b", source="10.0.0.2", destination="10.0.0.1"),
+        ... ]
+        >>> [hex(v) for v in HostID._values_to_correlate(msgs)]
+        ['0xa000001', '0xa000002']
         """
         return ints_from_ngrams(src for src, _dst in cls._src_dst_bytes(messages))
 
@@ -758,7 +801,13 @@ class TransID(FieldType):
 
     @classmethod
     def _merge_and_filter(cls, consistent_candidates: Iterable[int]) -> List[Tuple[int, int]]:
-        """Merge consecutive offsets and filter candidates by minimum length."""
+        """
+        Merge consecutive offsets and filter candidates by minimum length.
+
+        >>> from fieldhunter.inference.fieldtypes import TransID
+        >>> TransID._merge_and_filter([0, 2, 3, 4, 7])
+        [(2, 3)]
+        """
         return [ol for ol in list_to_ranges(consistent_candidates) if ol[1] >= cls.min_field_length]
 
 
@@ -803,6 +852,21 @@ class Accumulator(FieldType):
         """
         Value deltas per offset and n over all message pairs of all conversations.
 
+        >>> from nemere.core.message import L4NetworkMessage
+        >>> from fieldhunter.inference.fieldtypes import Accumulator
+        >>> convs = {
+        ...     ("UDP", "10.0.0.1", "10.0.0.2", 1000, 123): [
+        ...         L4NetworkMessage(b"\\x00\\x01\\x00\\x00"),
+        ...         L4NetworkMessage(b"\\x00\\x0b\\x00\\x00"),
+        ...     ],
+        ...     ("UDP", "10.0.0.1", "10.0.0.2", 1001, 123): [
+        ...         L4NetworkMessage(b"\\x00\\x10\\x00\\x00"),
+        ...         L4NetworkMessage(b"\\x00\\x1a\\x00\\x00"),
+        ...     ],
+        ... }
+        >>> Accumulator.deltas(convs)[2][0]
+        [10, 10]
+
         :param conversations: Conversations sorted in chronological order for meaningful deltas.
         :return: Pairwise deltas of values per n-gram size and offset.
         """
@@ -820,7 +884,6 @@ class Accumulator(FieldType):
                         deltas[n] = {}
                     for offset, (ngram_a, ngram_b) in enumerate(zip(NgramIterator(msg_a, n), NgramIterator(msg_b, n))):
                         # calculate delta between n-grams (n and offset identical) of two subsequent messages
-                        # TODO test support little endian (for our test traces, it was irrelevant)
                         delta = int.from_bytes(ngram_b, cls.endianness) - int.from_bytes(ngram_a, cls.endianness)
                         deltas[n].setdefault(offset, []).append(delta)
         return deltas
@@ -830,6 +893,10 @@ class Accumulator(FieldType):
         """
         For positive delta values with enough samples to calculate a meaningful entropy (>= 2),
         calculate the normalized entropies of the compressed (``ln()``) deltas.
+
+        >>> from fieldhunter.inference.fieldtypes import Accumulator
+        >>> Accumulator.entropies({2: {0: [10, 10], 1: [0, 5], 2: [10]}})
+        {2: {0: 0.0}}
 
         :param deltas: Pairwise deltas between values of subsequent messages in conversations
             at the same offset and with the same length (n): ``Dict[n, Dict[offset, List[delta]]]``.
@@ -861,6 +928,10 @@ class Accumulator(FieldType):
             * "fairly constant": relatively low entropy
             * previous filtering left over offsets for an n
             * prefer larger n and smaller offsets if candidates are overlapping
+
+        >>> from fieldhunter.inference.fieldtypes import Accumulator
+        >>> Accumulator.filter({4: {0: 0.1}, 2: {0: 0.05, 6: 0.2, 10: 0.9}})
+        [(0, 4), (6, 2)]
 
         :param delta_entropies: Entropies of deltas per n-gram length and offset.
         :return: List of ``(offset, length)`` tuples that are valid field candidates.

@@ -138,6 +138,19 @@ class TestNgramsAndFlows:
         assert qr[2] == pytest.approx(1.0)
         assert qr[6] == pytest.approx(1.0)
 
+        # Filtered offsets should match the corresponding subset of the unfiltered result
+        qr_filtered = qr_association_correlation(matched, offsets=[6, 2, 2, 99, -1])
+        assert set(qr_filtered.keys()) == {2, 6}
+        assert qr_filtered[2] == pytest.approx(qr[2])
+        assert qr_filtered[6] == pytest.approx(qr[6])
+        assert qr_association_correlation(matched, offsets=[]) == {}
+        assert qr_association_correlation({}) == {}
+
+    def test_ints_from_ngrams_big_and_little_endian(self):
+        ngrams = [b"\x01\x00", b"\x00\x02", b"\x34\x12"]
+        assert ints_from_ngrams(ngrams, "big") == [0x0100, 0x0002, 0x3412]
+        assert ints_from_ngrams(ngrams, "little") == [0x0001, 0x0200, 0x1234]
+
     def test_ranges_and_overlaps(self):
         assert list_to_ranges([0, 1, 2, 5, 6, 10]) == [(0, 3), (5, 2), (10, 1)]
         assert ngram_is_overlapping(0, 4, 3, 2) is True

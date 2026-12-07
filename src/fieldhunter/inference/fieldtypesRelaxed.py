@@ -1,8 +1,6 @@
 """
 Infer message field types according to the FieldHunter paper Section 3.2
 with relaxed thresholds and assumptions.
-
-TODO introduce doctests to check critical functions in fieldhunter.inference.fieldtypesRelaxed
 """
 from __future__ import annotations
 
@@ -72,6 +70,14 @@ class MSGlen(fieldtypes.MSGlen):
             (We use the majority criterion via ``MSGlen.len_hypo_thresh`` to account for random error,
             as FH does.)
 
+            >>> import numpy
+            >>> from fieldhunter.inference.fieldtypesRelaxed import MSGlen
+            >>> ok = {(0, 1): True, (0, 2): True}
+            >>> MSGlen.Direction._candidate_is_acceptable(ok, numpy.array([[1.0, 4.0], [1.0, 4.0]]))
+            True
+            >>> MSGlen.Direction._candidate_is_acceptable(ok, numpy.array([[1.0, 4.0], [2.0, 4.0]]))
+            False
+
             :param solution_acceptable: Dict of which solution is acceptable for which combination of messages.
             :param x_array: Array of linear solution vectors ``(a, b)``.
             :return: Whether the given candidate is acceptable.
@@ -105,6 +111,16 @@ class CategoricalCorrelatedField(fieldtypes.CategoricalCorrelatedField, ABC):
         using categorical correlation.
 
         See :meth:`fieldhunter.inference.fieldtypes.CategoricalCorrelatedField.correlate` and :class:`HostID`.
+
+        >>> from nemere.core.message import L4NetworkMessage
+        >>> from fieldhunter.inference.fieldtypesRelaxed import HostID
+        >>> msgs = [
+        ...     L4NetworkMessage(b"\\x00\\x0a\\x01\\x01\\x01", source="10.1.1.1", destination="10.1.1.254"),
+        ...     L4NetworkMessage(b"\\x00\\x0a\\x01\\x01\\x02", source="10.1.1.2", destination="10.1.1.254"),
+        ...     L4NetworkMessage(b"\\x00\\x0a\\x01\\x01\\x03", source="10.1.1.3", destination="10.1.1.254"),
+        ... ]
+        >>> HostID.correlate(msgs)
+        [0.0, 1.0, 1.0, 1.0, 1.0]
 
         :param messages: Messages to generate n-grams to correlate to.
         :param n_max: Maximum n to correlate (decrease from large to small).
@@ -207,6 +223,18 @@ class SessionID(CategoricalCorrelatedField, fieldtypes.SessionID):
 
     @classmethod
     def _filter_messages(cls, messages: Sequence[L4NetworkMessage]) -> List[L4NetworkMessage]:
+        """
+        Drop messages with unspecified or broadcast IPv4/IPv6 addresses before correlation.
+
+        >>> from nemere.core.message import L4NetworkMessage
+        >>> from fieldhunter.inference.fieldtypesRelaxed import SessionID
+        >>> msgs = [
+        ...     L4NetworkMessage(b"a", source="0.0.0.0", destination="255.255.255.255"),
+        ...     L4NetworkMessage(b"b", source="10.0.0.1", destination="10.0.0.2"),
+        ... ]
+        >>> [m.data for m in SessionID._filter_messages(msgs)]
+        [b'b']
+        """
         ignore_list = {b"\x00" * 4, b"\xff" * 4, b"\x00" * 16}
         logging.getLogger(__name__).debug("Ignoring non-set and broadcast addresses.")
         return [
@@ -263,6 +291,19 @@ class TransID(fieldtypes.TransID):
         conversations: Dict[FlowKey, List[L4NetworkMessage]],
         vertical_entropy_filtered: List[int],
     ) -> Dict[Optional[FlowKey], List[int]]:
+        """
+        Compute horizontal random n-gram offsets per conversation, bypassing the horizontal filter
+        when most conversations contain only a single message in a direction (e.g., DNS).
+
+        >>> from nemere.core.message import L4NetworkMessage
+        >>> from fieldhunter.inference.fieldtypesRelaxed import TransID
+        >>> single_msg_convs = {
+        ...     ("UDP", "10.0.0.1", "10.0.0.2", 1000, 53): [L4NetworkMessage(b"\\x12\\x34\\x00")],
+        ...     ("UDP", "10.0.0.1", "10.0.0.2", 1001, 53): [L4NetworkMessage(b"\\x56\\x78\\x00")],
+        ... }
+        >>> TransID._horizontal_random_ngrams(single_msg_convs, [0, 1])
+        {None: [0, 1]}
+        """
         if len(conversations) > 0:
             # With a conversation length of one, no meaningful horizontal entropy can be calculated (see DNS)
             conv_lens = Counter(len(c) for c in conversations.values())
