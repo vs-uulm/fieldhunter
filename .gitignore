@@ -1,8 +1,10 @@
-__pycache__
-reports/
+__pycache__/
+/reports/
+.venv/
+.pytest_cache/
+*.egg-info/
 workspace.xml
 usage.statistics.xml
 shelf/
 *.iml
 gradle.xml
-

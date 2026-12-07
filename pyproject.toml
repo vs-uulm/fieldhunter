@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fieldhunter"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "nemere",
+    "openpyxl>=3.1.0",
+    "pyitlib>=0.3.1",
+    "matplotlib>=3.8.0",
+    "tabulate>=0.10.0",
+    "ipython>=8.39.0",
+    "pytest>=8.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.uv.sources]
+nemere = { path = "contrib/nemesys", editable = true }
+
+[tool.pytest.ini_options]
+addopts = "-vv --doctest-modules"
+doctest_optionflags = ["ELLIPSIS", "NORMALIZE_WHITESPACE"]
+testpaths = ["src", "tests"]
+pythonpath = ["src"]
+norecursedirs = ["contrib", ".venv*", "data", "reports"]

@@ -1,3 +1,0 @@
-netzob
-pyitlib
-openpyxl
