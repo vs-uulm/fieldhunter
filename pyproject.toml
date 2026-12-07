@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fieldhunter"
 version = "0.1.0"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "nemere",

@@ -50,3 +50,7 @@ Run the test suite (including live doctests):
 ```bash
 uv run pytest
 ```
+
+## License
+
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
