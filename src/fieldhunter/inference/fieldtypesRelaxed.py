@@ -1,6 +1,9 @@
 """
 Infer message field types according to the FieldHunter paper Section 3.2
 with relaxed thresholds and assumptions.
+
+Reference: Bermudez et al. (2016), "Towards automatic protocol field inference",
+Computer Communications 84, pp. 40-51 (referred to as FH).
 """
 from __future__ import annotations
 
@@ -27,7 +30,8 @@ class MSGtype(fieldtypes.MSGtype):
 
     causality_thresh: float = 0.7
     """
-    FH, Sec. 3.2.1 says 0.8, but that leaves no candidates for our NTP traces.
+    FH, Sec. 3.2.1 uses 0.8, which leaves no candidates for our NTP traces;
+    0.7 still lies within the high-scoring Min. Correlation band in FH, Sec. 4.4, Fig. 7.
     Reduces TP and FP for SMB 100.
     """
 
@@ -42,8 +46,8 @@ class MSGlen(fieldtypes.MSGlen):
     def __init__(self, flows: Flows) -> None:
         super(NonConstantNonRandomEntropyFieldType, self).__init__()
 
-        # The FH paper wants to handle each direction separately, which is pointless for MSG-Len,
-        # so we place all messages in one Direction object.
+        # The FH paper wants to handle each direction separately (FH, Sec. 3.2.2, Fig. 3 center),
+        # which is pointless for MSG-Len, so we place all messages in one Direction object.
         self._msg_direction = [type(self).Direction(flows.messages)]
         # TODO It might rather be useful to separate message types (distinct formats) in this manner.
         #   However, this requires combination with some message type classification approach. => Future Work.
@@ -55,7 +59,8 @@ class MSGlen(fieldtypes.MSGlen):
             x_array: numpy.ndarray,
         ) -> bool:
             """
-            FH does not require that either the values in X[0]/a or X[1]/b are equal for all X in Xes.
+            FH (Sec. 3.2.2, last paragraph) does not require that either the values in X[0]/a or X[1]/b are equal
+            for all X in Xes.
             Thus, different values are accepted, although a message length typically is calculated using the same
             multiplicator X[0], even if the offset X[1] may change, so X[0] must be a scalar value.
 
@@ -187,8 +192,8 @@ class HostID(CategoricalCorrelatedField, fieldtypes.HostID):
     sender IP (and is perfect when null values are omitted), single 1-byte n-grams lose the correlation.
     Thus, this is not an implementation error, but raises doubts about the completeness of FH's Host-ID
     description: it likely omits an entropy filter, direction separation, or—most plausibly—an iterative
-    n-gram size search (as used for MSG-Len). We therefore implement iterative n-gram analysis in this
-    class's relaxed superclass :class:`CategoricalCorrelatedField`.
+    n-gram size search (as used for MSG-Len in FH, Sec. 3.1.2 & Sec. 3.2.2). We therefore implement
+    iterative n-gram analysis in this class's relaxed superclass :class:`CategoricalCorrelatedField`.
     """
 
 
@@ -248,8 +253,8 @@ class SessionID(CategoricalCorrelatedField, fieldtypes.SessionID):
         """
         Get source AND destination addresses in the same manner as (just) the source for Host-ID.
 
-        Compared to the original FH paper, treat source and destination IPs as an unordered set,
-        ignoring their role as sender or receiver and interpreting them as equal participants.
+        Compared to the original FH paper (FH, Sec. 3.2.4), treat source and destination IPs as an
+        unordered set, ignoring their role as sender or receiver and interpreting them as equal participants.
         """
         participant_pairs = [sorted(src_dst) for src_dst in cls._src_dst_bytes(messages)]
         return ints_from_ngrams(a + b for a, b in participant_pairs)
@@ -292,8 +297,9 @@ class TransID(fieldtypes.TransID):
         vertical_entropy_filtered: List[int],
     ) -> Dict[Optional[FlowKey], List[int]]:
         """
-        Compute horizontal random n-gram offsets per conversation, bypassing the horizontal filter
-        when most conversations contain only a single message in a direction (e.g., DNS).
+        Compute horizontal random n-gram offsets per conversation (FH, Sec. 3.2.5; Fig. 3 right "Entropy Filter"),
+        bypassing the horizontal filter when most conversations contain only a single message in a direction
+        (e.g., DNS; cf. FH, Sec. 4.4).
 
         >>> from nemere.core.message import L4NetworkMessage
         >>> from fieldhunter.inference.fieldtypesRelaxed import TransID
@@ -305,7 +311,8 @@ class TransID(fieldtypes.TransID):
         {None: [0, 1]}
         """
         if len(conversations) > 0:
-            # With a conversation length of one, no meaningful horizontal entropy can be calculated (see DNS)
+            # With a conversation length of one, no meaningful horizontal entropy can be calculated
+            # (e.g., DNS single request/response conversations, cf. FH, Sec. 4.4)
             conv_lens = Counter(len(c) for c in conversations.values())
             len_one_ratio = conv_lens[1] / sum(conv_lens.values())
 
@@ -339,6 +346,8 @@ PRECEDENCE: Dict[str, int] = {
 The order in which to map field types to messages.
 Lower numbers take precedence over higher numbers, so that the type with the higher number will be ignored
 if overlapping at the same offset range in the message.
+Note: FH, Sec. 3.2 allows a field to receive multiple type labels (e.g., Trans-ID and Accumulator),
+whereas ``PRECEDENCE`` resolves overlaps deterministically for single-label segmentation.
 """
 
 __all__ = [

@@ -1,5 +1,7 @@
 """
-Infer message field types according to the FieldHunter paper Section 3.2.
+Infer message field types according to the FieldHunter paper Section 3.2:
+Bermudez et al. (2016), "Towards automatic protocol field inference",
+Computer Communications 84, pp. 40-51 (referred to as FH).
 """
 from __future__ import annotations
 
@@ -89,9 +91,10 @@ class NonConstantNonRandomEntropyFieldType(FieldType, ABC):
     nor equal or greater than a threshold (random n-gram values).
     """
 
-    # Value for entropy_thresh not given in FH!
+    # Value for entropy_thresh not given explicitly in FH Sec. 3.2.1!
     # We use a constant entropy_thresh of 0.4 determined by own empirics (results of scripts/trace_statistics.py in
-    #   nemesys-reports/NEMEFTR/fieldhunter/typeAndLengthEntropies.ods)
+    #   nemesys-reports/NEMEFTR/fieldhunter/typeAndLengthEntropies.ods); this also aligns with the high-scoring
+    #   Max. Entropy Threshold band (~0.25-0.45) in FH, Sec. 4.4, Fig. 7.
     entropy_thresh: float = 0.4
 
     @classmethod
@@ -150,7 +153,7 @@ class MSGtype(NonConstantNonRandomEntropyFieldType):
     """
 
     type_label = "MSG-Type"
-    causality_thresh: float = 0.8
+    causality_thresh: float = 0.8  # causality threshold 0.8 (FH, Sec. 3.2.1; cf. Sec. 4.4, Fig. 7)
 
     def __init__(self, flows: Flows) -> None:
         super().__init__()
@@ -158,13 +161,13 @@ class MSGtype(NonConstantNonRandomEntropyFieldType):
         logger = logging.getLogger(__name__)
         c2s, s2c = flows.split_directions()
 
-        # discard constant and random offsets
+        # discard constant and random offsets (FH, Sec. 3.2.1; Fig. 3 left "Entropy Filter")
         self._c2s_entropy_filtered = type(self).entropy_filtered_offsets(c2s, 1)
         self._s2c_entropy_filtered = type(self).entropy_filtered_offsets(s2c, 1)
         logger.info("c2s_entropy_filtered offsets: %s", self.c2s_entropy_filtered)
         logger.info("s2c_entropy_filtered offsets: %s", self.s2c_entropy_filtered)
 
-        # compute Q->R association
+        # compute Q->R association (FH, Sec. 3.2.1; Fig. 3 left "Match Query/Resp.")
         mqr = flows.match_query_response()
         if len(mqr) < 2:
             # not enough query response pairs to continue analysis: create valid empty instance state and return
@@ -176,7 +179,8 @@ class MSGtype(NonConstantNonRandomEntropyFieldType):
             self._segments = []
             return
 
-        # Mutual information (computed only for offsets passing both direction entropy filters)
+        # Mutual information (FH, Sec. 3.2.1; Fig. 3 left "Compute Q->R Association"),
+        # computed only for offsets passing both direction entropy filters
         candidate_offsets = sorted(set(self.c2s_entropy_filtered).intersection(self.s2c_entropy_filtered))
         self._qr_causality = qr_association_correlation(mqr, offsets=candidate_offsets)
         # filter: only offsets with causality > causality_thresh
@@ -188,13 +192,15 @@ class MSGtype(NonConstantNonRandomEntropyFieldType):
         # filtered_causality are offsets of MSG-Type candidate n-grams
         logger.info("filtered causality: %s", sorted(self.filtered_causality.items()))
 
-        # Merge n-grams above causality threshold and check correlation
+        # Merge n-grams above causality threshold and recheck correlation
+        # (FH, Sec. 3.2.1, last paragraph; Fig. 3 left "Merge n-grams into Fields" /
+        # "Check Field Correlation" / "Filter Problematic n-grams")
         self._merging_offsets = []
         for offset in sorted(self.filtered_causality.keys()):
             self._merging_offsets.append(offset)
             q_merged_field, r_merged_field = vertical_byte_merge(mqr, self.offsets)
             merged_causality = mutual_information_normalized(q_merged_field, r_merged_field)
-            if merged_causality <= type(self).causality_thresh:
+            if not (merged_causality > type(self).causality_thresh):
                 # Filter problematic n-grams
                 self._merging_offsets.pop()
 
@@ -292,7 +298,8 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
         and verify the hypothesis of candidates denoting the length of the message.
         """
 
-        # TODO also support little endian (for our test traces, it was irrelevant)
+        # TODO also support little endian (for our test traces, it was irrelevant);
+        # FH, Sec. 3.1.2 (second paragraph) repeats numerical heuristics for both big- and little-endianness.
         endianness: str = "big"
 
         def __init__(self, direction: Sequence[L4NetworkMessage]) -> None:
@@ -305,7 +312,7 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
             """Associates offset with a field length (n-gram's n) to define unambiguous MSG-Len candidates."""
             self._accepted_x: Dict[int, numpy.ndarray] = {}
             """Maps offsets to (a, b) that solve the linear equation in verify_candidates()
-            (FH: 'Msg. Len. Model Parameters')."""
+            (FH, Sec. 3.2.2; Fig. 3 center: 'Get Msg. Len. Model Parameters')."""
 
             self.different_size_collections()
             self.find_candidates()
@@ -317,7 +324,8 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
         def different_size_collections(self) -> None:
             """
             Stratify messages by length: extract a size-heterogeneous collection containing an equal
-            number of messages of each length.
+            number of messages of each length
+            (FH, Sec. 3.2.2, second paragraph; Fig. 3 center "Extract Different Size Collection").
             """
             if len(self._direction) == 0:
                 self._msg_mix_len = []
@@ -339,14 +347,16 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
 
         def find_candidates(self) -> None:
             """
-            Find message-length candidates (in parenthesis: block names from FH, Fig. 3 center):
+            Find message-length candidates (FH, Sec. 3.1.2 & Sec. 3.2.2, second paragraph;
+            in parentheses: block names from FH, Fig. 3 center):
             * filter for message offsets where the n-gram is not constant and not random (Entropy Filter)
+            * build matrix of numerical n-gram values (Compute Fields Values Matrix)
             * correlate n-grams to message lengths (Pearson Correlation)
             """
             # "Extract Vector of Message Length"
             lens_for_msg_mix = [len(m.data) for m in self._msg_mix_len]
             candidate_at_ngram: Dict[int, List[int]] = {}
-            # iterate n-grams' n=32, 24, 16 bits (4, 3, 2 bytes), see 3.1.2
+            # iterate n-grams' n=32, 24, 16 bits (4, 3, 2 bytes), shifted by 8 bits (FH, Sec. 3.1.2 & Sec. 3.2.2)
             for n in (4, 3, 2):
                 # entropy filter for each n-gram offset for "Field Values Matrix" below
                 offsets = MSGlen.entropy_filtered_offsets(self._msg_mix_len, n)
@@ -374,11 +384,12 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
         def verify_candidates(self) -> None:
             r"""
             Verify the length-hypothesis for candidates by solving the linear equation
-            for values at the candidate n-grams in ``_candidate_at_ngram`` (precedence for larger n):
+            for values at the candidate n-grams in ``_candidate_at_ngram`` (precedence for larger n)
+            (FH, Sec. 3.2.2, last paragraph; Fig. 3 center "Get Msg. Len. Model Parameters" / "Check Model"):
 
-              MSG_len = a * value + b (a > 0, b \in N) - "Msg. Len. Model Parameters"
+              MSG_len = a * value + b  (a > 0, b \in N, i.e. non-negative integer starting byte offset)
 
-            At least ``MSGlen.len_hypo_thresh`` (0.9) of message pairs with different lengths must fulfill
+            More than ``MSGlen.len_hypo_thresh`` (0.9) of message pairs with different lengths must fulfill
             the hypothesis.
             """
             accepted_candidates: Dict[int, int] = {}
@@ -402,8 +413,9 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
                             vec_b = numpy.array([len(msg0.data), len(msg1.data)])
                             try:
                                 sol_x = numpy.linalg.solve(mat_a, vec_b)
+                                b_rounded = round(float(sol_x[1]), 8)
                                 solution_acceptable[(msg0, msg1)] = bool(
-                                    sol_x[0] > 0 and round(float(sol_x[1]), 8).is_integer()
+                                    sol_x[0] > 0 and b_rounded >= 0 and b_rounded.is_integer()
                                 )
                                 xes.append(sol_x)
                             except numpy.linalg.LinAlgError:
@@ -427,7 +439,8 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
             x_array: numpy.ndarray,
         ) -> bool:
             """
-            Count the message pairs for which the solution is acceptable according to the MSG-len hypothesis test.
+            Count the message pairs for which the solution is acceptable according to the MSG-len hypothesis test
+            (FH, Sec. 3.2.2, last paragraph: acceptable in > 90% of pairs).
 
             :param solution_acceptable: Results of the MSG-len hypothesis test for the Cartesian product of messages.
             :param x_array: Array of linear solution vectors ``(a, b)``.
@@ -450,7 +463,8 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
     @staticmethod
     def check_precedence(offset: int, n: int, ngrams: Iterable[Tuple[int, int]]) -> bool:
         """
-        Check whether the n-gram at ``(offset, n)`` does not overlap any already-accepted n-gram.
+        Check whether the n-gram at ``(offset, n)`` does not overlap any already-accepted n-gram
+        (supports top-down iterative n-gram sizes with precedence for larger ``n``; FH, Sec. 3.1.2 & Sec. 3.2.2).
 
         >>> from fieldhunter.inference.fieldtypes import MSGlen
         >>> MSGlen.check_precedence(4, 2, [(0, 4)])
@@ -472,7 +486,7 @@ class MSGlen(NonConstantNonRandomEntropyFieldType):
 class CategoricalCorrelatedField(FieldType, ABC):
     """
     Abstract class for inferring field types using categorical correlation of n-gram values with external values, e.g.,
-    environmental information like addresses from encapsulation.
+    environmental information like addresses from encapsulation (FH, Sec. 3.2, Sec. 3.2.3, Sec. 3.2.4).
 
     ``CategoricalCorrelatedField.correlate()`` uses ``_values_to_correlate()`` to determine what to correlate.
     This is different for the subclasses (``HostID``, ``SessionID``). It iterates the n-grams (n=1) and creates
@@ -515,7 +529,7 @@ class CategoricalCorrelatedField(FieldType, ABC):
     def correlate(cls, messages: Sequence[L4NetworkMessage], n: int = 1) -> List[float]:
         r"""
         Generate n-grams at the same offsets for each message and correlate each n-gram using
-        categorical correlation: R(x, y) = I(x: y) / H(x, y) \in [0, 1].
+        categorical correlation: R(x, y) = I(x: y) / H(x, y) \in [0, 1] (FH, Sec. 3.2 & Sec. 3.2.3, Fig. 5).
         Uses ``cls._values_to_correlate()`` to obtain external data to correlate.
 
         >>> from fieldhunter.inference.fieldtypes import SessionID
@@ -596,7 +610,7 @@ class CategoricalCorrelatedField(FieldType, ABC):
 
 class HostID(CategoricalCorrelatedField):
     """
-    Host identifier (Host-ID) inference (FH, Sec. 3.2.3).
+    Host identifier (Host-ID) inference (FH, Sec. 3.2.3, Fig. 5).
     Find n-gram that is strongly correlated with IP address of sender.
     """
 
@@ -605,7 +619,8 @@ class HostID(CategoricalCorrelatedField):
     @classmethod
     def _values_to_correlate(cls, messages: Sequence[L4NetworkMessage]) -> List[int]:
         """
-        Recover byte representations of the IP addresses from all messages and convert each into an integer.
+        Recover byte representations of the sender IP addresses from all messages and convert each into an integer
+        (FH, Sec. 3.2.3).
 
         >>> from nemere.core.message import L4NetworkMessage
         >>> from fieldhunter.inference.fieldtypes import HostID
@@ -634,7 +649,8 @@ class SessionID(CategoricalCorrelatedField):
     @classmethod
     def _values_to_correlate(cls, messages: Sequence[L4NetworkMessage]) -> List[int]:
         """
-        Get source AND destination addresses in the same manner as (just) the source for Host-ID.
+        Get source AND destination IP addresses in the same manner as (just) the source for Host-ID
+        (FH, Sec. 3.2.4: pair of client and server IP addresses).
         """
         return ints_from_ngrams(src + dst for src, dst in cls._src_dst_bytes(messages))
 
@@ -647,7 +663,7 @@ class TransID(FieldType):
     type_label = "Trans-ID"
 
     trans_support_thresh: float = 0.8  # enough support in conversations (FH, Sec. 3.2.5)
-    min_field_length: int = 2  # merged n-grams must at least be this amount of bytes long
+    min_field_length: int = 2  # merged n-grams must at least be 2 bytes long (FH, Sec. 3.2.5)
     # n-gram size is not explicitly given in FH, but the description (merging, sharp drops in entropy in Fig. 6)
     #   leads to assuming it should be 1.
     n: int = 1
@@ -695,7 +711,7 @@ class TransID(FieldType):
         Find offsets of n-grams (with the same offset in different messages of the list) that are random,
         i.e., that have an entropy greater than ``entropy_thresh`` (``cls.entropy_thresh`` or relative).
 
-        FH, Section 3.2.5
+        FH, Section 3.2.5; Fig. 3 right ("Entropy Filter")
 
         :param messages: Messages to generate n-grams from.
         :param absolute: Use the absolute constant for the threshold if True,
@@ -712,7 +728,8 @@ class TransID(FieldType):
 
     def _vertical_and_horizontal_random_ngrams(self) -> None:
         """
-        Determine n-grams that are "random across vertical and horizontal collections" (FH, Sec. 3.2.5).
+        Determine n-grams that are "random across vertical and horizontal collections"
+        (FH, Sec. 3.2.5; Fig. 3 right "Entropy Filter").
 
         Output is written to ``self._c2s_combined_offsets`` and ``self._s2c_combined_offsets``.
         Intermediate results are persisted in instance attributes for evaluation.
@@ -751,7 +768,10 @@ class TransID(FieldType):
         conversations: Dict[FlowKey, List[L4NetworkMessage]],
         vertical_entropy_filtered: List[int],
     ) -> Dict[Optional[FlowKey], List[int]]:
-        """Filter in offsets that are random horizontally across each conversation."""
+        """
+        Filter in offsets that are random horizontally across each conversation
+        (FH, Sec. 3.2.5; Fig. 3 right "Entropy Filter").
+        """
         filtered_output: Dict[Optional[FlowKey], List[int]] = {}
         for key, conv in conversations.items():
             filtered_output[key] = cls.entropy_filtered_offsets(conv, cls.absolute_entropy)
@@ -759,7 +779,8 @@ class TransID(FieldType):
 
     def _constant_qr_values(self) -> None:
         """
-        Request/Response pairs: search for n-grams with constant values (differing offsets allowed).
+        Request/Response pairs: search for n-grams with constant values (differing offsets allowed)
+        (FH, Sec. 3.2.5; Fig. 3 right "Find C2S/S2C Constants").
 
         Output is placed in ``self._value_match``.
         """
@@ -779,30 +800,32 @@ class TransID(FieldType):
 
     def _consistent_candidates(self) -> None:
         """
-        Measure consistency: offsets recognized in more than ``trans_support_thresh`` of conversations.
+        Measure consistency: ``(c2s_offset, s2c_offset)`` candidate pairs recognized in more than
+        ``trans_support_thresh`` of matched query-response pairs
+        (FH, Sec. 3.2.5; Fig. 3 right "Check Support").
 
         Output is written to ``self._c2s_consistent_candidates`` and ``self._s2c_consistent_candidates``.
         """
-        c2s_candidate_count: Counter[int] = Counter()
-        s2c_candidate_count: Counter[int] = Counter()
+        pair_count: Counter[Tuple[int, int]] = Counter()
         for offset_list in self._value_match.values():
             if len(offset_list) < 1:
                 continue
-            # transpose to offsets per direction
-            c2s_offsets, s2c_offsets = zip(*offset_list)
-            c2s_candidate_count.update(set(c2s_offsets))
-            s2c_candidate_count.update(set(s2c_offsets))
-        self._c2s_consistent_candidates = [
-            offset for offset, cc in c2s_candidate_count.items() if cc > type(self).trans_support_thresh * len(self._c2s)
-        ]
-        self._s2c_consistent_candidates = [
-            offset for offset, cc in s2c_candidate_count.items() if cc > type(self).trans_support_thresh * len(self._s2c)
-        ]
+            pair_count.update(set(offset_list))
+        num_qr_pairs = len(self._value_match)
+        if num_qr_pairs == 0:
+            self._c2s_consistent_candidates = []
+            self._s2c_consistent_candidates = []
+            return
+        support_cutoff = type(self).trans_support_thresh * num_qr_pairs
+        consistent_pairs = [pair for pair, count in pair_count.items() if count > support_cutoff]
+        self._c2s_consistent_candidates = sorted({c2s_off for c2s_off, _s2c_off in consistent_pairs})
+        self._s2c_consistent_candidates = sorted({s2c_off for _c2s_off, s2c_off in consistent_pairs})
 
     @classmethod
     def _merge_and_filter(cls, consistent_candidates: Iterable[int]) -> List[Tuple[int, int]]:
         """
-        Merge consecutive offsets and filter candidates by minimum length.
+        Merge consecutive offsets and filter candidates by minimum length (>= 2 bytes)
+        (FH, Sec. 3.2.5; Fig. 3 right "Merge n-grams into Fields").
 
         >>> from fieldhunter.inference.fieldtypes import TransID
         >>> TransID._merge_and_filter([0, 2, 3, 4, 7])
@@ -821,15 +844,17 @@ class Accumulator(FieldType):
 
     type_label = "Accumulator"
 
-    # TODO also support little endian (for our test traces, it was irrelevant)
+    # TODO also support little endian (for our test traces, it was irrelevant);
+    # FH, Sec. 3.1.2 (second paragraph) repeats numerical heuristics for both big- and little-endianness.
     endianness: str = "big"
+    # combined from FH, Sec. 3.1.2 (32, 24, 16 bits) and Sec. 3.2.6 (64, 32, 16 bits)
     ns: Tuple[int, ...] = (8, 4, 3, 2)
     delta_entropy_thresh: float = 0.8  # Not given in FH, own empirics: 0.2
 
     def __init__(self, flows: Flows) -> None:
         super().__init__()
 
-        # c2s and s2c independently
+        # search c2s and s2c independently (FH, Sec. 3.2.6)
         self._c2s_convs = {
             key: sorted(conv, key=lambda m: m.date) for key, conv in flows.c2s_in_conversations().items()
         }
@@ -850,7 +875,8 @@ class Accumulator(FieldType):
     @classmethod
     def deltas(cls, conversations: Dict[FlowKey, List[L4NetworkMessage]]) -> Dict[int, Dict[int, List[int]]]:
         """
-        Value deltas per offset and n over all message pairs of all conversations.
+        Value deltas per offset and n over all consecutive message pairs of all conversations
+        (FH, Sec. 3.2.6, second paragraph: "considering each consecutive message pair in each conversation").
 
         >>> from nemere.core.message import L4NetworkMessage
         >>> from fieldhunter.inference.fieldtypes import Accumulator
@@ -858,10 +884,10 @@ class Accumulator(FieldType):
         ...     ("UDP", "10.0.0.1", "10.0.0.2", 1000, 123): [
         ...         L4NetworkMessage(b"\\x00\\x01\\x00\\x00"),
         ...         L4NetworkMessage(b"\\x00\\x0b\\x00\\x00"),
+        ...         L4NetworkMessage(b"\\x00\\x15\\x00\\x00"),
         ...     ],
         ...     ("UDP", "10.0.0.1", "10.0.0.2", 1001, 123): [
         ...         L4NetworkMessage(b"\\x00\\x10\\x00\\x00"),
-        ...         L4NetworkMessage(b"\\x00\\x1a\\x00\\x00"),
         ...     ],
         ... }
         >>> Accumulator.deltas(convs)[2][0]
@@ -872,13 +898,13 @@ class Accumulator(FieldType):
         """
         deltas: Dict[int, Dict[int, List[int]]] = {}
         for _key, conv in conversations.items():
-            if len(conv) > 2:
+            if len(conv) < 2:
                 continue
             # subsequent messages per direction per conversation
             for msg_a, msg_b in zip(conv[:-1], conv[1:]):
                 # iterate n-grams' n = 8, 4, 3, 2
-                # combined from Sec. 3.1.2: n=32, 24, 16 bits (4, 3, 2 bytes)
-                #       and see Sec. 3.2.6: n=64, 32, 16 bits (8, 4, 2 bytes)
+                # combined from FH, Sec. 3.1.2: n=32, 24, 16 bits (4, 3, 2 bytes)
+                #       and FH, Sec. 3.2.6: n=64, 32, 16 bits (8, 4, 2 bytes)
                 for n in cls.ns:
                     if n not in deltas:
                         deltas[n] = {}
@@ -892,10 +918,16 @@ class Accumulator(FieldType):
     def entropies(cls, deltas: Dict[int, Dict[int, List[int]]]) -> Dict[int, Dict[int, float]]:
         """
         For positive delta values with enough samples to calculate a meaningful entropy (>= 2),
-        calculate the normalized entropies of the compressed (``ln()``) deltas.
+        calculate the normalized entropies of the logarithmically compressed (``floor(ln(delta))``) deltas
+        (FH, Sec. 3.2.6, second paragraph).
+
+        Discretizing ``ln(delta)`` into integer bins ensures that similar-scale increments
+        (e.g., millisecond timers with small jitter) share the same bin before computing
+        discrete Shannon entropy (FH, Sec. 3.2.6), normalized by the maximum possible bin entropy
+        ``log2(floor(8 * n * ln(2)) + 1)`` so values remain in ``[0, 1]``.
 
         >>> from fieldhunter.inference.fieldtypes import Accumulator
-        >>> Accumulator.entropies({2: {0: [10, 10], 1: [0, 5], 2: [10]}})
+        >>> Accumulator.entropies({2: {0: [998, 1000, 1002], 1: [0, 5], 2: [10]}})
         {2: {0: 0.0}}
 
         :param deltas: Pairwise deltas between values of subsequent messages in conversations
@@ -913,21 +945,25 @@ class Accumulator(FieldType):
                 # require all deltas to be positive
                 if any(np_dlts <= 0):
                     continue
-                # compress deltas by ln
-                ln_deltas[n][offset] = numpy.log(np_dlts)
+                # compress and discretize deltas by floor(ln(delta)) so discrete entropy captures scale consistency
+                ln_deltas[n][offset] = numpy.floor(numpy.log(np_dlts)).astype(int)
         return {
-            n: {offset: float(drv.entropy(dlts) / numpy.log(n * 8)) for offset, dlts in off_del.items()}
+            n: {
+                offset: float(drv.entropy(dlts) / numpy.log2(int(numpy.floor(n * 8 * numpy.log(2))) + 1))
+                for offset, dlts in off_del.items()
+            }
             for n, off_del in ln_deltas.items()
         }
 
     @classmethod
     def filter(cls, delta_entropies: Dict[int, Dict[int, float]]) -> List[Tuple[int, int]]:
         """
-        Filter the entropies per n-gram size and offset to yield unambiguous candidates for accumulators.
+        Filter the entropies per n-gram size and offset to yield unambiguous candidates for accumulators
+        (FH, Sec. 3.1.2 & Sec. 3.2.6).
         Filtering criteria are:
-            * "fairly constant": relatively low entropy
+            * "fairly constant": relatively low entropy (FH, Sec. 3.2.6)
             * previous filtering left over offsets for an n
-            * prefer larger n and smaller offsets if candidates are overlapping
+            * prefer larger n and smaller offsets if candidates are overlapping (FH, Sec. 3.1.2)
 
         >>> from fieldhunter.inference.fieldtypes import Accumulator
         >>> Accumulator.filter({4: {0: 0.1}, 2: {0: 0.05, 6: 0.2, 10: 0.9}})
@@ -975,4 +1011,6 @@ PRECEDENCE: Dict[str, int] = {
 The order in which to map field types to messages.
 Lower numbers take precedence over higher numbers, so that the type with the higher number will be ignored
 if overlapping at the same offset range in the message.
+Note: FH, Sec. 3.2 allows a field to receive multiple type labels (e.g., Trans-ID and Accumulator),
+whereas ``PRECEDENCE`` resolves overlaps deterministically for single-label segmentation.
 """

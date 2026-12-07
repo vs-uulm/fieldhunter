@@ -42,6 +42,10 @@ def segmented_messages_and_symbols(
     """
     Consolidate the inferred fields into segmented messages and additionally into symbols.
 
+    Note: FH, Sec. 3.2 allows a field to carry multiple labels and FH, Sec. 3.3 summarizes
+    fields per direction while skipping unlabeled bytes; this helper resolves overlaps into
+    single-label non-overlapping segments in ``PRECEDENCE`` order for NEMERE evaluation.
+
     >>> from tabulate import tabulate
     >>> from nemere.core.message import L4NetworkMessage
     >>> from nemere.visualization.simplePrint import SegmentPrinter

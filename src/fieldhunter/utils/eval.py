@@ -277,7 +277,8 @@ class GroundTruth:
 
     def type_and_len_entropies(self) -> List[List[Any]]:
         """
-        Collect MSG-Type / MSG-Len true fields according to :attr:`GroundTruth.FIELDTYPES`.
+        Collect MSG-Type / MSG-Len true fields according to :attr:`GroundTruth.FIELDTYPES`
+        to inspect normalized field entropies (cf. Max. Entropy Threshold analysis in FH, Sec. 4.4, Fig. 7).
 
         :return: List of ``[field_name, type_label, sample_count, entropy]`` rows.
         """
@@ -293,7 +294,8 @@ def calculate_coverage(
     comparator: MessageComparator,
 ) -> Tuple[int, int, float]:
     """
-    Compute true-positive byte coverage across all segmented messages.
+    Compute true-positive byte coverage across all segmented messages
+    (inspired by the Coverage metric in FH, Sec. 4.2, here measured as TP bytes over total payload bytes).
 
     :return: Tuple of ``(tp_byte_sum, payload_sum, coverage_ratio)``.
     """

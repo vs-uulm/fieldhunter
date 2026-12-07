@@ -1,4 +1,7 @@
-"""Core n-gram, flow, entropy, and mutual-information primitives for FieldHunter."""
+"""
+Core n-gram, flow, entropy, and mutual-information primitives for FieldHunter
+(Bermudez et al., 2016, "Towards automatic protocol field inference", Computer Communications 84, pp. 40-51; FH).
+"""
 from __future__ import annotations
 
 import ipaddress
@@ -268,7 +271,11 @@ class Flows:
         }
 
     def _dialogs(self) -> Dict[FlowKey, Optional[FlowKey]]:
-        """Find pairs of flows with src/dst and ports reversed to each other."""
+        """
+        Find pairs of flows with src/dst and ports reversed to each other.
+        The endpoint initiating the conversation is designated as client (C2S), the other as server (S2C)
+        (FH, Sec. 2, Footnote 1).
+        """
         dialogs: Dict[FlowKey, Optional[FlowKey]] = {}
         for keytuple in self._flows.keys():
             # exchange src and dst addresses and ports
@@ -304,7 +311,8 @@ class Flows:
         """
         Match queries with responses in the flows by identifying
         for each client-to-server message (query) the server-to-client message (response)
-        that has the closest subsequent transmission time.
+        that has the closest subsequent transmission time
+        (FH, Sec. 3.2.1 & Sec. 3.2.5; Fig. 3 left "Match Query/Resp.").
         """
         dialogs = self._dialogs()
         qr: Dict[L4NetworkMessage, L4NetworkMessage] = {}
@@ -452,7 +460,8 @@ def qr_association_correlation(
 ) -> Dict[int, float]:
     """
     Take the matched query-response pairs (mqr)
-    and associate n-gram offsets by mutual information as correlation metric.
+    and associate n-gram offsets by mutual information as correlation metric
+    (FH, Sec. 3.2.1; Fig. 3 left "Compute Q->R Association").
 
     >>> from tabulate import tabulate
     >>> from nemere.core.message import L4NetworkMessage
@@ -520,7 +529,8 @@ def vertical_byte_merge(
     """
     Returns two lists of integer representations of byte strings,
     one from all queries and one from all responses,
-    containing the bytes at all offsets given as parameter.
+    containing the bytes at all offsets given as parameter
+    (FH, Sec. 3.2.1, last paragraph; Fig. 3 left "Merge n-grams into Fields").
 
     >>> from nemere.core.message import L4NetworkMessage
     >>> from fieldhunter.utils.base import vertical_byte_merge
